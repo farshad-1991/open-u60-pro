@@ -1,0 +1,7 @@
+You are working on the OpenU60 Android app (Kotlin + Jetpack Compose).
+- Do not break existing API clients, ViewModels, or business logic.
+- Prefer modifying UI files and navigation.
+- Always support RTL and Persian language.
+- Keep code clean, modular, and consistent with the existing architecture.
+- Make changes in small, reviewable steps.
+- Ask for confirmation before large refactors.

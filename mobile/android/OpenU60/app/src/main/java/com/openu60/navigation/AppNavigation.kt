@@ -189,6 +189,7 @@ fun AppNavigation() {
                 DashboardScreen(
                     onNavigateToSignal = { navController.navigate(Screen.Signal.route) },
                     onNavigateToLogin = { navController.navigate(Screen.Login.route) },
+                    onNavigateToWifi = { navController.navigate(Screen.WiFiSettings.route) },
                 )
             }
             composable(Screen.SMSList.route) {
