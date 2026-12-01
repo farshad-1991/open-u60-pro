@@ -50,4 +50,35 @@
     <string name="settings_about">About</string>
     <string name="settings_companion_app">Companion app for ZTE U60 Pro (MU5250)</string>
     <string name="settings_disclaimer">This app is not affiliated with, endorsed by, or sponsored by ZTE Corporation. ZTE and U60 Pro are trademarks of ZTE Corporation.</string>
+
+    <!-- Dashboard redesign (new UI) -->
+    <string name="dashboard_header_title">Router overview</string>
+    <string name="dashboard_header_subtitle">Everything, under control</string>
+    <string name="dashboard_status_connected">Internet is connected</string>
+    <string name="dashboard_status_disconnected">No internet connection</string>
+    <string name="dashboard_upload_label">Upload</string>
+    <string name="dashboard_download_label">Download</string>
+    <string name="dashboard_traffic_history_caption">Last 60s \u00B7 live sample</string>
+    <string name="dashboard_devices_metric_label">Devices</string>
+    <string name="dashboard_temperature_label">Temp</string>
+    <string name="dashboard_tunnel_management_link">Manage \u2192</string>
+    <string name="dashboard_tunnel_title">Secure Connection</string>
+    <string name="dashboard_tunnel_subtitle">%1$s / Needs configuration</string>
+    <string name="dashboard_tunnel_description">No response has been received from the server yet. The service being on does not mean the VPN is connected.</string>
+    <string name="dashboard_tunnel_button">Add %1$s config</string>
+    <string name="dashboard_tunnel_coming_soon_toast">This feature is coming soon</string>
+    <string name="dashboard_wifi_overview_title">My Networks</string>
+    <string name="dashboard_wifi_band_24">2.4GHz</string>
+    <string name="dashboard_wifi_band_5">5GHz</string>
+    <string name="dashboard_wifi_guest_label">Guest network</string>
+    <string name="dashboard_wifi_guest_placeholder">Coming soon</string>
+    <string name="dashboard_route_direct">Direct internet</string>
+    <string name="dashboard_wifi_routing_caption">Current route: %1$s \u00B7 %2$d devices</string>
+    <string name="dashboard_signal_heading_excellent">Signal quality is excellent</string>
+    <string name="dashboard_signal_heading_good">Signal quality is good</string>
+    <string name="dashboard_signal_heading_fair">Signal quality is fair</string>
+    <string name="dashboard_signal_heading_poor">Signal quality is poor</string>
+    <string name="dashboard_signal_heading_none">No signal detected</string>
+    <string name="dashboard_sync_caption">Last synced: %1$s</string>
+    <string name="dashboard_sync_pending">Syncing\u2026</string>
 </resources>

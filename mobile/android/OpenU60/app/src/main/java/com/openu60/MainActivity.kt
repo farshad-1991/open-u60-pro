@@ -8,14 +8,13 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.openu60.feature.settings.SettingsViewModel
 import com.openu60.navigation.AppNavigation
+import com.openu60.ui.theme.OpenU60Theme
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
@@ -28,9 +27,7 @@ class MainActivity : ComponentActivity() {
             val darkMode by settingsViewModel.darkMode.collectAsState()
             val useDark = darkMode ?: isSystemInDarkTheme()
 
-            MaterialTheme(
-                colorScheme = if (useDark) darkColorScheme() else lightColorScheme(),
-            ) {
+            OpenU60Theme(darkTheme = useDark) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,

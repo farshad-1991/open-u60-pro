@@ -1,8 +1,11 @@
 package com.openu60.feature.dashboard
 
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -11,22 +14,75 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.openu60.R
 import com.openu60.core.components.AnimatedNumber
 import com.openu60.core.model.DeviceParser
+import com.openu60.core.model.LTESignal
+import com.openu60.core.model.NRSignal
+import com.openu60.core.model.WCDMASignal
+import com.openu60.core.model.WifiStatus
 import com.openu60.core.network.AuthState
+import com.openu60.ui.theme.AppColorTokens
+import com.openu60.ui.theme.AppTextStyles
+import com.openu60.ui.theme.AppTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Pixel-matched to the Figma file (https://www.figma.com/design/8Tq3dOrgvys6ItUUiXNCAt),
+ * frame "02 · نمای کلی" (node 1:162, light) / "FA · نمای کلی · شب آبی" (node 1:883, dark).
+ * Every spacing/radius/font-size value below is taken directly from that frame; colors come
+ * from [AppTheme] (see ui/theme/Color.kt), which encodes the same two Figma variants.
+ *
+ * Two design elements have no equivalent in [DashboardViewModel] yet and are rendered as
+ * visually-complete "coming soon" placeholders instead of being omitted:
+ *  - the VPN tunnel card (no WireGuard/VPN client exists in the app)
+ *  - the guest Wi-Fi line in the Wi-Fi overview card ([WifiStatus] has no guest-network fields)
+ */
+private val CardRadius = 20.dp
+
+/**
+ * The Figma file lays these rows out with a fixed left-to-right child order (Persian text is
+ * right-aligned *within* each cell, but the cells themselves are not mirrored for RTL — there is
+ * no `dir="rtl"` on these containers in the exported design). Compose's `Row` normally mirrors
+ * child order under a right-to-left [LocalLayoutDirection] (the Persian locale), which would
+ * swap these pairs/triples left-for-right and no longer match the design. Locking the direction
+ * to LTR here reproduces the exact Figma order regardless of locale; it only affects which side
+ * each child lands on, not the (separately bidi-shaped) text inside them.
+ */
+@Composable
+private fun FigmaOrderRow(
+    modifier: Modifier = Modifier,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
+    verticalAlignment: Alignment.Vertical = Alignment.Top,
+    content: @Composable RowScope.() -> Unit,
+) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = modifier,
+            horizontalArrangement = horizontalArrangement,
+            verticalAlignment = verticalAlignment,
+            content = content,
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     onNavigateToSignal: () -> Unit,
     onNavigateToLogin: () -> Unit,
+    onNavigateToWifi: () -> Unit = {},
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
     val authState by viewModel.authState.collectAsState()
@@ -39,16 +95,13 @@ fun DashboardScreen(
     val battery by viewModel.battery.collectAsState()
     val thermal by viewModel.thermal.collectAsState()
     val speed by viewModel.speed.collectAsState()
-    val trafficStats by viewModel.trafficStats.collectAsState()
-    val wanIPv4 by viewModel.wanIPv4.collectAsState()
-    val wanIPv6 by viewModel.wanIPv6.collectAsState()
     val wifiStatus by viewModel.wifiStatus.collectAsState()
-    val systemInfo by viewModel.systemInfo.collectAsState()
     val connectedDevices by viewModel.connectedDevices.collectAsState()
     val isAirplaneMode by viewModel.isAirplaneMode.collectAsState()
     val isMobileDataOff by viewModel.isMobileDataOff.collectAsState()
     val simPinRequired by viewModel.simPinRequired.collectAsState()
     val simPukRequired by viewModel.simPukRequired.collectAsState()
+    val lastUpdated by viewModel.lastUpdated.collectAsState()
 
     if (authState != AuthState.LOGGED_IN) {
         Box(
@@ -79,24 +132,28 @@ fun DashboardScreen(
         return
     }
 
+    val hasCellularSignal = nrSignal.isConnected || lteSignal.isConnected || wcdmaSignal.isConnected
+    val isInternetUp = hasCellularSignal && !isAirplaneMode && !isMobileDataOff
+    val colors = AppTheme.colors
+
     PullToRefreshBox(
         isRefreshing = isLoading,
         onRefresh = { viewModel.refresh() },
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.backgroundCanvas),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 24.dp)
+                .padding(top = 8.dp, bottom = 24.dp),
         ) {
-            // Error card
             if (error != null) {
                 Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                    ),
+                    shape = RoundedCornerShape(CardRadius),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                 ) {
                     Text(
                         error!!,
@@ -104,532 +161,571 @@ fun DashboardScreen(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                 }
+                Spacer(modifier = Modifier.height(12.dp))
             }
 
-            // Airplane mode banner
             if (isAirplaneMode) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFFFFF3E0),
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.AirplanemodeActive, contentDescription = null, tint = Color(0xFFE65100))
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(stringResource(R.string.dashboard_airplane_mode), color = Color(0xFFE65100))
-                    }
-                }
+                AlertBanner(
+                    icon = Icons.Default.AirplanemodeActive,
+                    text = stringResource(R.string.dashboard_airplane_mode),
+                    containerColor = colors.warningSurface,
+                    contentColor = colors.warningHeading,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
             }
 
-            // Mobile data off banner
             if (isMobileDataOff && !isAirplaneMode) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFFFFF3E0),
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.MobiledataOff, contentDescription = null, tint = Color(0xFFE65100))
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(stringResource(R.string.dashboard_mobile_data_off), color = Color(0xFFE65100))
-                    }
-                }
+                AlertBanner(
+                    icon = Icons.Default.MobiledataOff,
+                    text = stringResource(R.string.dashboard_mobile_data_off),
+                    containerColor = colors.warningSurface,
+                    contentColor = colors.warningHeading,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
             }
 
-            // SIM PIN/PUK required banner
             if (simPukRequired) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.SimCardAlert, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(stringResource(R.string.dashboard_sim_puk_required), color = MaterialTheme.colorScheme.error)
-                    }
-                }
+                AlertBanner(
+                    icon = Icons.Default.SimCardAlert,
+                    text = stringResource(R.string.dashboard_sim_puk_required),
+                    containerColor = colors.dangerSurface,
+                    contentColor = colors.dangerHeading,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
             } else if (simPinRequired) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFFFFF3E0),
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.SimCardAlert, contentDescription = null, tint = Color(0xFFE65100))
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(stringResource(R.string.dashboard_sim_pin_required), color = Color(0xFFE65100))
-                    }
-                }
+                AlertBanner(
+                    icon = Icons.Default.SimCardAlert,
+                    text = stringResource(R.string.dashboard_sim_pin_required),
+                    containerColor = colors.warningSurface,
+                    contentColor = colors.warningHeading,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
             }
 
-            // Operator + network type header
-            val displayType = operatorInfo.displayNetworkType(nrSignal.isConnected, lteSignal)
-            if (operatorInfo.provider.isNotBlank()) {
-                Text(
-                    "${operatorInfo.provider} - $displayType",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            DashboardHeader(colors = colors)
+            Spacer(modifier = Modifier.height(32.dp))
 
-            // Signal + Battery row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                val rsrp = nrSignal.rsrp ?: lteSignal.rsrp ?: wcdmaSignal.rscp
-                val sccCount = nrSignal.sccCarriers.size + lteSignal.sccCarriers.size
-                val signalTitleRes = when {
-                    nrSignal.isConnected -> R.string.dashboard_nr_signal
-                    lteSignal.isConnected -> R.string.dashboard_lte_signal
-                    wcdmaSignal.isConnected -> R.string.dashboard_wcdma_signal
-                    else -> R.string.dashboard_signal
-                }
-                val signalSubtitle = buildString {
-                    append(stringResource(signalQualityLabelRes(rsrp)))
-                    if (sccCount > 0) append(" +${sccCount}CA")
-                }
-                DashboardCard(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Default.SignalCellular4Bar,
-                    title = stringResource(signalTitleRes),
-                    value = if (rsrp != null) "${rsrp.toInt()} dBm" else "--",
-                    subtitle = signalSubtitle,
-                    valueColor = rsrpColor(rsrp),
-                    onClick = onNavigateToSignal,
-                    valueContent = if (rsrp != null) {
-                        { AnimatedNumber(value = rsrp.toInt(), suffix = " dBm", color = rsrpColor(rsrp), style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)) }
-                    } else null,
-                )
-                val chargingLabel = when (battery.charging) {
-                    "charging" -> stringResource(R.string.dashboard_charging)
-                    "stopped" -> stringResource(R.string.dashboard_charge_stopped)
-                    else -> stringResource(R.string.dashboard_discharging)
-                }
-                val currentStr = battery.currentMA?.let { "${it}mA" } ?: ""
-                val battSubtitle = listOfNotNull(
-                    chargingLabel,
-                    currentStr.ifEmpty { null },
-                ).joinToString(" ")
-                DashboardCard(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Default.BatteryStd,
-                    title = stringResource(R.string.dashboard_battery),
-                    value = "${battery.capacity}%",
-                    subtitle = battSubtitle,
-                    valueColor = batteryColor(battery.capacity),
-                    valueContent = { AnimatedNumber(value = battery.capacity, suffix = "%", color = batteryColor(battery.capacity), style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)) },
-                )
-            }
+            ConnectionHeroCard(
+                colors = colors,
+                networkTypeLabel = if (hasCellularSignal) operatorInfo.displayNetworkType(nrSignal.isConnected, lteSignal) else "",
+                providerLabel = operatorInfo.provider,
+                isConnected = isInternetUp,
+                uploadBytesPerSec = speed.uploadBytesPerSec,
+                downloadBytesPerSec = speed.downloadBytesPerSec,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // CPU + Cellular row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                val cpuLabel = "%.0f%%".format(systemInfo.cpuUsagePercent)
-                val cpuColor = if (systemInfo.cpuUsagePercent > 80) Color(0xFFF44336) else Color.Unspecified
-                val uptimeStr = formatUptime(systemInfo.uptime)
-                DashboardCard(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Default.Memory,
-                    title = "CPU",
-                    value = cpuLabel,
-                    subtitle = "${thermal.cpuTemp.toInt()}\u00B0C  $uptimeStr",
-                    valueColor = cpuColor,
-                    valueContent = { AnimatedNumber(value = systemInfo.cpuUsagePercent.toInt(), suffix = "%", color = cpuColor, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)) },
-                )
-                val speedComp = DeviceParser.speedComponents(speed.downloadBytesPerSec)
-                DashboardCard(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Default.SwapVert,
-                    title = stringResource(R.string.dashboard_cellular),
-                    value = DeviceParser.formatSpeed(speed.downloadBytesPerSec),
-                    subtitle = DeviceParser.formatBytes(trafficStats.rxBytes + trafficStats.txBytes),
-                    valueContent = { AnimatedNumber(value = speedComp.number, decimalPlaces = speedComp.decimalPlaces, suffix = speedComp.unit, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)) },
-                )
-            }
+            DeviceMetricsRow(
+                colors = colors,
+                devicesCount = connectedDevices.size,
+                temperatureC = thermal.cpuTemp,
+                batteryPercent = battery.capacity,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // WiFi card
+            TunnelSummaryCard(colors = colors)
+            Spacer(modifier = Modifier.height(16.dp))
+
             if (wifiStatus.wifiOn) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Wifi,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("WiFi", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        if (wifiStatus.ssid2g.isNotBlank() && !wifiStatus.radio2gDisabled) {
-                            Text("2.4G: ${wifiStatus.ssid2g}", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        if (wifiStatus.ssid5g.isNotBlank() && !wifiStatus.radio5gDisabled) {
-                            Text("5G: ${wifiStatus.ssid5g}", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        Text(
-                            "${connectedDevices.size} ${stringResource(R.string.dashboard_clients)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                WifiOverviewCard(
+                    colors = colors,
+                    wifiStatus = wifiStatus,
+                    connectedDeviceCount = connectedDevices.size,
+                    onClick = onNavigateToWifi,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
             }
 
-            // WAN IPs
-            if (wanIPv4.isNotBlank() || wanIPv6.isNotBlank()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Language,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("WAN", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        if (wanIPv4.isNotBlank()) {
-                            Text("IPv4: $wanIPv4", style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (wanIPv6.isNotBlank()) {
-                            Text(
-                                "IPv6: $wanIPv6",
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
+            SignalSummaryCard(
+                colors = colors,
+                nrSignal = nrSignal,
+                lteSignal = lteSignal,
+                wcdmaSignal = wcdmaSignal,
+                onClick = onNavigateToSignal,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // Connected devices preview
-            if (connectedDevices.isNotEmpty()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Devices,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                AnimatedNumber(
-                                    value = connectedDevices.size,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    " ${stringResource(R.string.dashboard_devices)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        connectedDevices.take(5).forEach { device ->
-                            Text(
-                                "${device.displayName}  ${device.ipAddress}",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        if (connectedDevices.size > 5) {
-                            Text(
-                                "+${connectedDevices.size - 5} ${stringResource(R.string.dashboard_more)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // NR band info with carriers
-            val nrBand = nrSignal.band
-            if (nrBand.isNotBlank()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.dashboard_nr_band), style = MaterialTheme.typography.labelMedium)
-                            if (nrSignal.sccCarriers.isNotEmpty()) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    "${1 + nrSignal.sccCarriers.size} CC",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF2196F3),
-                                    modifier = Modifier
-                                        .background(Color(0xFF2196F3).copy(alpha = 0.15f), shape = MaterialTheme.shapes.small)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "n$nrBand",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            if (nrSignal.sccCarriers.isNotEmpty()) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    "PCC",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF2196F3),
-                                    modifier = Modifier
-                                        .background(Color(0xFF2196F3).copy(alpha = 0.15f), shape = MaterialTheme.shapes.small)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        nrSignal.sccCarriers.forEach { scc ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                Text(
-                                    "n${scc.band}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    "SCC",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f), shape = MaterialTheme.shapes.small)
-                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                )
-                                if (scc.rsrp != null) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("${scc.rsrp.toInt()} dBm", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // LTE band info with carriers
-            val lteBand = lteSignal.band
-            val lteCaActive = lteSignal.caState != "0" && lteSignal.sccCarriers.isNotEmpty()
-            val showNRBand = nrBand.isNotBlank()
-            if (lteBand.isNotBlank()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.dashboard_lte_band), style = MaterialTheme.typography.labelMedium)
-                            if (showNRBand) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    stringResource(R.string.dashboard_anchor),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFFF9800),
-                                    modifier = Modifier
-                                        .background(Color(0xFFFF9800).copy(alpha = 0.15f), shape = MaterialTheme.shapes.small)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                            if (lteCaActive) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    "${1 + lteSignal.sccCarriers.size} CC",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFFF9800),
-                                    modifier = Modifier
-                                        .background(Color(0xFFFF9800).copy(alpha = 0.15f), shape = MaterialTheme.shapes.small)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "B$lteBand",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            if (lteCaActive && !showNRBand) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    "PCC",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF2196F3),
-                                    modifier = Modifier
-                                        .background(Color(0xFF2196F3).copy(alpha = 0.15f), shape = MaterialTheme.shapes.small)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        if (lteCaActive) {
-                            lteSignal.sccCarriers.forEach { scc ->
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                    Text(
-                                        "B${scc.band}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        "SCC",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f), shape = MaterialTheme.shapes.small)
-                                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                                    )
-                                    if (scc.rsrp != null) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("${scc.rsrp.toInt()} dBm", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            // WCDMA band info (3G mode)
-            if (!nrSignal.isConnected && !lteSignal.isConnected && wcdmaSignal.isConnected) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(stringResource(R.string.dashboard_wcdma_band), style = MaterialTheme.typography.labelMedium)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column {
-                                Text("RSCP", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(
-                                    wcdmaSignal.rscp?.let { "${it.toInt()} dBm" } ?: "--",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Column {
-                                Text("Ec/Io", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(
-                                    wcdmaSignal.ecio?.let { "${it.toInt()} dB" } ?: "--",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            SyncCaptionText(colors = colors, lastUpdatedMillis = lastUpdated)
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+// MARK: - Header (brand line + title + subtitle)
+
 @Composable
-private fun DashboardCard(
+private fun DashboardHeader(colors: AppColorTokens, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FigmaOrderRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("U60 / PRO", style = AppTextStyles.brandAccent, color = colors.textAccent)
+            Text("FARSHAD", style = AppTextStyles.brandSecondary, color = colors.textSecondary)
+        }
+        Text(
+            stringResource(R.string.dashboard_header_title),
+            style = AppTextStyles.headerTitle,
+            color = colors.textPrimary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            stringResource(R.string.dashboard_header_subtitle),
+            style = AppTextStyles.headerSubtitle,
+            color = colors.textSecondary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+// MARK: - Alert banner (airplane mode / mobile data off / SIM PIN-PUK)
+
+@Composable
+private fun AlertBanner(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
     modifier: Modifier = Modifier,
-    icon: ImageVector,
-    title: String,
-    value: String,
-    subtitle: String,
-    valueColor: Color = Color.Unspecified,
-    onClick: (() -> Unit)? = null,
-    valueContent: (@Composable () -> Unit)? = null,
 ) {
     Card(
         modifier = modifier,
-        onClick = onClick ?: {},
-        enabled = onClick != null,
+        shape = RoundedCornerShape(CardRadius),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, tint = contentColor)
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(text, style = AppTextStyles.alertBanner, color = contentColor)
+        }
+    }
+}
+
+// MARK: - Connection hero card (network identity, speeds, traffic history)
+
+@Composable
+private fun ConnectionHeroCard(
+    colors: AppColorTokens,
+    networkTypeLabel: String,
+    providerLabel: String,
+    isConnected: Boolean,
+    uploadBytesPerSec: Double,
+    downloadBytesPerSec: Double,
+    modifier: Modifier = Modifier,
+) {
+    // Rolling window of recent download-speed samples, kept purely as UI state — the
+    // ViewModel only exposes the current instantaneous speed, not a history buffer.
+    val downloadSamples = remember { mutableStateListOf<Float>() }
+    LaunchedEffect(downloadBytesPerSec) {
+        downloadSamples.add(downloadBytesPerSec.toFloat())
+        while (downloadSamples.size > 20) {
+            downloadSamples.removeAt(0)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CardRadius))
+            .background(colors.surfaceHero)
+            .padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (networkTypeLabel.isNotBlank() || providerLabel.isNotBlank()) {
+            FigmaOrderRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(networkTypeLabel, style = AppTextStyles.heroNetworkType, color = colors.textHeroAccent)
+                Text(providerLabel, style = AppTextStyles.heroProvider, color = colors.textOnHero)
+            }
+        }
+
+        Text(
+            text = if (isConnected) stringResource(R.string.dashboard_status_connected) else stringResource(R.string.dashboard_status_disconnected),
+            style = AppTextStyles.heroHeadline,
+            color = colors.textOnAction,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        FigmaOrderRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            val up = DeviceParser.speedComponents(uploadBytesPerSec)
+            Column(modifier = Modifier.weight(1f)) {
+                // Figma shows only "↑ 42.8" at this size — the unit ("Mbps") is a separate,
+                // smaller caption below, not part of the big number.
+                AnimatedNumber(
+                    value = up.number,
+                    decimalPlaces = up.decimalPlaces,
+                    prefix = "\u2191  ",
+                    style = AppTextStyles.heroUploadValue,
+                    color = colors.textOnHero,
                 )
-                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    stringResource(R.string.dashboard_upload_label) + " \u00B7" + up.unit,
+                    style = AppTextStyles.heroMetricLabel,
+                    color = colors.textOnHero,
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            if (valueContent != null) {
-                valueContent()
-            } else {
+            val down = DeviceParser.speedComponents(downloadBytesPerSec)
+            Column(modifier = Modifier.weight(1f)) {
+                AnimatedNumber(
+                    value = down.number,
+                    decimalPlaces = down.decimalPlaces,
+                    prefix = "\u2193  ",
+                    style = AppTextStyles.heroDownloadValue,
+                    color = colors.textOnAction,
+                )
                 Text(
-                    value,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (valueColor != Color.Unspecified) valueColor else MaterialTheme.colorScheme.onSurface,
+                    stringResource(R.string.dashboard_download_label) + " \u00B7" + down.unit,
+                    style = AppTextStyles.heroMetricLabel,
+                    color = colors.textOnHero,
                 )
             }
+        }
+
+        if (downloadSamples.isNotEmpty()) {
+            TrafficHistoryChart(
+                samples = downloadSamples,
+                barColor = colors.chartHistory,
+                highlightColor = colors.chartHighlight,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                stringResource(R.string.dashboard_traffic_history_caption),
+                style = AppTextStyles.heroChartCaption,
+                color = colors.chartCaption,
             )
         }
     }
 }
 
-private fun rsrpColor(rsrp: Double?): Color {
-    if (rsrp == null) return Color.Unspecified
-    return when {
-        rsrp >= -80 -> Color(0xFF4CAF50)
-        rsrp >= -100 -> Color(0xFFFFEB3B)
-        rsrp >= -110 -> Color(0xFFFF9800)
-        else -> Color(0xFFF44336)
+@Composable
+private fun TrafficHistoryChart(
+    samples: List<Float>,
+    barColor: Color,
+    highlightColor: Color,
+    modifier: Modifier = Modifier,
+    highlightCount: Int = 5,
+) {
+    val maxValue = (samples.maxOrNull() ?: 0f).coerceAtLeast(1f)
+    // Time-series bars always flow oldest→newest left-to-right, like any chart axis — this is
+    // not mirrored for RTL (matches both the Figma file and standard RTL chart conventions).
+    FigmaOrderRow(
+        modifier = modifier.height(60.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        samples.forEachIndexed { index, sample ->
+            val fraction = (sample / maxValue).coerceIn(0.05f, 1f)
+            val isRecent = index >= samples.size - highlightCount
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(fraction)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (isRecent) highlightColor else barColor),
+            )
+        }
     }
 }
 
-private fun signalQualityLabelRes(rsrp: Double?): Int {
-    if (rsrp == null) return R.string.dashboard_no_signal
-    return when {
-        rsrp >= -80 -> R.string.dashboard_excellent
-        rsrp >= -100 -> R.string.dashboard_good
-        rsrp >= -110 -> R.string.dashboard_fair
-        else -> R.string.dashboard_poor
+// MARK: - Device metrics row (devices / temperature / battery)
+
+@Composable
+private fun DeviceMetricsRow(
+    colors: AppColorTokens,
+    devicesCount: Int,
+    temperatureC: Double,
+    batteryPercent: Int,
+    modifier: Modifier = Modifier,
+) {
+    FigmaOrderRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        MetricCard(
+            modifier = Modifier.weight(1f),
+            colors = colors,
+            value = localizedDigits(devicesCount.toString()),
+            label = stringResource(R.string.dashboard_devices_metric_label),
+        )
+        MetricCard(
+            modifier = Modifier.weight(1f),
+            colors = colors,
+            value = localizedDigits("${temperatureC.toInt()}\u00B0"),
+            label = stringResource(R.string.dashboard_temperature_label),
+        )
+        MetricCard(
+            modifier = Modifier.weight(1f),
+            colors = colors,
+            value = localizedDigits("$batteryPercent%"),
+            label = stringResource(R.string.dashboard_battery),
+        )
     }
 }
 
-private fun batteryColor(capacity: Int): Color {
-    return when {
-        capacity > 50 -> Color(0xFF4CAF50)
-        capacity > 20 -> Color(0xFFFF9800)
-        else -> Color(0xFFF44336)
+@Composable
+private fun MetricCard(
+    colors: AppColorTokens,
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(CardRadius))
+            .background(colors.surfaceCard)
+            .padding(14.dp),
+    ) {
+        Text(value, style = AppTextStyles.metricValue, color = colors.textPrimary)
+        Text(label, style = AppTextStyles.metricLabel, color = colors.textSecondary)
     }
 }
 
-private fun formatUptime(seconds: Int): String {
-    if (seconds <= 0) return ""
-    val days = seconds / 86400
-    val hours = (seconds % 86400) / 3600
-    val mins = (seconds % 3600) / 60
-    return when {
-        days > 0 -> "${days}d ${hours}h"
-        hours > 0 -> "${hours}h ${mins}m"
-        else -> "${mins}m"
+// MARK: - Secure connection (VPN tunnel) summary card
+//
+// There is no VPN-tunnel client (WireGuard/V2Ray) wired up in this app yet, so the card
+// renders the full Figma layout (heading link, subtitle, description, "add config" button)
+// but as a "coming soon" placeholder: the button is non-functional and shows a short message
+// instead of silently doing nothing or being omitted.
+
+@Composable
+private fun TunnelSummaryCard(colors: AppColorTokens, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val comingSoonMessage = stringResource(R.string.dashboard_tunnel_coming_soon_toast)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CardRadius))
+            .background(colors.surfaceCard)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        FigmaOrderRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                stringResource(R.string.dashboard_tunnel_management_link),
+                style = AppTextStyles.tunnelManageLink,
+                color = colors.textAccent,
+            )
+            Text(
+                stringResource(R.string.dashboard_tunnel_title),
+                style = AppTextStyles.tunnelTitle,
+                color = colors.textPrimary,
+            )
+        }
+        Text(
+            stringResource(R.string.dashboard_tunnel_subtitle, "WireGuard"),
+            style = AppTextStyles.tunnelSubtitle,
+            color = colors.textPrimary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            stringResource(R.string.dashboard_tunnel_description),
+            style = AppTextStyles.tunnelDescription,
+            color = colors.textSecondary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(CardRadius))
+                .background(colors.surfaceAccent)
+                .clickable {
+                    Toast.makeText(context, comingSoonMessage, Toast.LENGTH_SHORT).show()
+                }
+                .padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                stringResource(R.string.dashboard_tunnel_button, "WireGuard"),
+                style = AppTextStyles.tunnelButton,
+                color = colors.textAccent,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
+}
+
+// MARK: - WiFi overview card
+
+@Composable
+private fun WifiOverviewCard(
+    colors: AppColorTokens,
+    wifiStatus: WifiStatus,
+    connectedDeviceCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val routingCaption = stringResource(
+        R.string.dashboard_wifi_routing_caption,
+        stringResource(R.string.dashboard_route_direct),
+        connectedDeviceCount,
+    )
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CardRadius))
+            .background(colors.surfaceCard)
+            .clickable(onClick = onClick)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            stringResource(R.string.dashboard_wifi_overview_title),
+            style = AppTextStyles.wifiTitle,
+            color = colors.textPrimary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (wifiStatus.ssid2g.isNotBlank() && !wifiStatus.radio2gDisabled) {
+            Text(
+                "${wifiStatus.ssid2g}  \u00B7  ${stringResource(R.string.dashboard_wifi_band_24)}",
+                style = AppTextStyles.wifiLine,
+                color = colors.textPrimary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (wifiStatus.ssid5g.isNotBlank() && !wifiStatus.radio5gDisabled) {
+            Text(
+                "${wifiStatus.ssid5g}  \u00B7  ${stringResource(R.string.dashboard_wifi_band_5)}",
+                style = AppTextStyles.wifiLine,
+                color = colors.textPrimary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        // Guest Wi-Fi: WifiStatus has no guest-network fields yet, so this line is shown as a
+        // "coming soon" placeholder rather than omitted — the row/layout stays exactly as in
+        // the Figma design, only the value is a placeholder instead of a real SSID.
+        Text(
+            "${stringResource(R.string.dashboard_wifi_guest_placeholder)}  \u00B7  ${stringResource(R.string.dashboard_wifi_guest_label)}",
+            style = AppTextStyles.wifiLine,
+            color = colors.textSecondary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            routingCaption,
+            style = AppTextStyles.wifiCaption,
+            color = colors.textSecondary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+// MARK: - Signal summary card
+
+@Composable
+private fun SignalSummaryCard(
+    colors: AppColorTokens,
+    nrSignal: NRSignal,
+    lteSignal: LTESignal,
+    wcdmaSignal: WCDMASignal,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rsrp = nrSignal.rsrp ?: lteSignal.rsrp ?: wcdmaSignal.rscp
+    val sinr = nrSignal.sinr ?: lteSignal.sinr
+    val bandLabel = when {
+        nrSignal.isConnected -> "n${nrSignal.band}"
+        lteSignal.isConnected -> "B${lteSignal.band}"
+        wcdmaSignal.isConnected -> "WCDMA"
+        else -> ""
+    }
+    val (surfaceColor, headingColor, textColor) = signalCardColors(colors, rsrp)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CardRadius))
+            .background(surfaceColor)
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            stringResource(signalHeadingRes(rsrp)),
+            style = AppTextStyles.signalHeading,
+            color = headingColor,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        val detailParts = buildList {
+            if (rsrp != null) add("RSRP ${formatSignedNumber(rsrp.toInt())} dBm")
+            if (sinr != null) add("SINR ${formatSignedNumber(sinr.toInt())} dB")
+            if (bandLabel.isNotBlank()) add(bandLabel)
+        }
+        if (detailParts.isNotEmpty()) {
+            Text(
+                detailParts.joinToString("   /   "),
+                style = AppTextStyles.signalDetail,
+                color = textColor,
+                textAlign = TextAlign.Left,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+// MARK: - Sync caption footer
+
+@Composable
+private fun SyncCaptionText(colors: AppColorTokens, lastUpdatedMillis: Long, modifier: Modifier = Modifier) {
+    val text = if (lastUpdatedMillis <= 0L) {
+        stringResource(R.string.dashboard_sync_pending)
+    } else {
+        val formatted = remember(lastUpdatedMillis) {
+            SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastUpdatedMillis))
+        }
+        stringResource(R.string.dashboard_sync_caption, formatted)
+    }
+    Text(
+        text,
+        modifier = modifier.fillMaxWidth(),
+        style = AppTextStyles.footerCaption,
+        color = colors.textSecondary,
+        textAlign = TextAlign.Center,
+    )
+}
+
+// MARK: - Shared helpers
+
+private fun signalHeadingRes(rsrp: Double?): Int {
+    if (rsrp == null) return R.string.dashboard_signal_heading_none
+    return when {
+        rsrp >= -80 -> R.string.dashboard_signal_heading_excellent
+        rsrp >= -100 -> R.string.dashboard_signal_heading_good
+        rsrp >= -110 -> R.string.dashboard_signal_heading_fair
+        else -> R.string.dashboard_signal_heading_poor
+    }
+}
+
+private fun signalCardColors(colors: AppColorTokens, rsrp: Double?): Triple<Color, Color, Color> {
+    if (rsrp == null) return Triple(colors.dangerSurface, colors.dangerHeading, colors.dangerText)
+    return when {
+        rsrp >= -100 -> Triple(colors.successSurface, colors.successHeading, colors.successText)
+        rsrp >= -110 -> Triple(colors.warningSurface, colors.warningHeading, colors.warningText)
+        else -> Triple(colors.dangerSurface, colors.dangerHeading, colors.dangerText)
+    }
+}
+
+/** Renders a negative number with a typographic minus sign ("−"), matching the Figma text. */
+private fun formatSignedNumber(value: Int): String =
+    if (value < 0) "\u2212${-value}" else value.toString()
+
+private val PersianDigits = charArrayOf('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹')
+
+/**
+ * The Figma Dashboard frame renders Persian/Cairo-font metric values (device count,
+ * temperature, battery) with Persian-Indic digits (۰-۹), while Inter-font technical readouts
+ * (Mbps, RSRP/SINR) stay in Western digits — this mirrors that split for the current locale.
+ */
+private fun localizedDigits(value: String): String {
+    if (Locale.getDefault().language != "fa") return value
+    return value.map { ch -> if (ch.isDigit()) PersianDigits[ch - '0'] else ch }.joinToString("")
 }
